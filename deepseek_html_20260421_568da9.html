@@ -1,0 +1,784 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
+    <title>Dashboard Manajemen Pelanggan | Real-time Firebase</title>
+    <!-- Google Fonts & Font Awesome -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,300;14..32,400;14..32,500;14..32,600;14..32,700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
+    <!-- Firebase SDK modular v9+ -->
+    <script type="module">
+        // ======================= KONFIGURASI FIREBASE =======================
+        // Konfigurasi yang disediakan user (sesuai upload)
+        const firebaseConfig = {
+            apiKey: "AIzaSyA3q3mKHosTJQokpb0P_7dq4JbUK1kwJHE",
+            authDomain: "pelanggan-d7ff9.firebaseapp.com",
+            projectId: "pelanggan-d7ff9",
+            storageBucket: "pelanggan-d7ff9.firebasestorage.app",
+            messagingSenderId: "840476711013",
+            appId: "1:840476711013:web:6eff8b3a7a8d0514a00e8c",
+            measurementId: "G-QTN6NQV2D7"
+        };
+
+        // Import Firebase modular SDK
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
+        import { getFirestore, collection, addDoc, getDocs, updateDoc, deleteDoc, doc, onSnapshot, query, orderBy } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
+
+        // Inisialisasi
+        const app = initializeApp(firebaseConfig);
+        const db = getFirestore(app);
+        const pelangganCol = collection(db, "pelanggan");
+
+        // DOM Elements
+        const formPelanggan = document.getElementById('formPelanggan');
+        const namaInput = document.getElementById('nama');
+        const emailInput = document.getElementById('email');
+        const teleponInput = document.getElementById('telepon');
+        const alamatInput = document.getElementById('alamat');
+        const submitBtn = document.getElementById('submitBtn');
+        const cancelEditBtn = document.getElementById('cancelEditBtn');
+        const formTitle = document.getElementById('formTitle');
+        const searchInput = document.getElementById('searchInput');
+        const pelangganContainer = document.getElementById('pelangganContainer');
+        const loader = document.getElementById('loader');
+        const emptyState = document.getElementById('emptyState');
+
+        // State untuk menyimpan data pelanggan asli (dari firestore) dan id yang sedang diedit
+        let pelangganData = [];     // array objek { id, nama, email, telepon, alamat }
+        let editingId = null;       // id dokumen yang sedang diedit
+
+        // ======================= FUNGSI CRUD & REALTIME =======================
+
+        // Menampilkan data ke dalam card (dengan filter pencarian)
+        function renderPelanggan(searchTerm = '') {
+            // Filter berdasarkan nama atau email (case-insensitive)
+            let filtered = pelangganData;
+            if (searchTerm.trim() !== '') {
+                const term = searchTerm.toLowerCase();
+                filtered = pelangganData.filter(p => 
+                    p.nama.toLowerCase().includes(term) || 
+                    p.email.toLowerCase().includes(term) ||
+                    p.telepon.includes(term)
+                );
+            }
+
+            // Tampilkan empty state jika kosong
+            if (filtered.length === 0) {
+                pelangganContainer.innerHTML = '';
+                emptyState.classList.remove('hidden');
+                return;
+            }
+            emptyState.classList.add('hidden');
+
+            // Generate card modern
+            let cardsHtml = '';
+            filtered.forEach(p => {
+                cardsHtml += `
+                    <div class="card" data-id="${p.id}">
+                        <div class="card-header">
+                            <div class="avatar-icon">
+                                <i class="fas fa-user-circle"></i>
+                            </div>
+                            <div class="card-actions">
+                                <button class="btn-icon edit-btn" data-id="${p.id}" title="Edit pelanggan"><i class="fas fa-edit"></i></button>
+                                <button class="btn-icon delete-btn" data-id="${p.id}" title="Hapus pelanggan"><i class="fas fa-trash-alt"></i></button>
+                            </div>
+                        </div>
+                        <div class="card-body">
+                            <h3 class="customer-name">${escapeHtml(p.nama)}</h3>
+                            <div class="info-item">
+                                <i class="fas fa-envelope"></i>
+                                <span>${escapeHtml(p.email)}</span>
+                            </div>
+                            <div class="info-item">
+                                <i class="fas fa-phone-alt"></i>
+                                <span>${escapeHtml(p.telepon)}</span>
+                            </div>
+                            <div class="info-item">
+                                <i class="fas fa-map-marker-alt"></i>
+                                <span>${escapeHtml(p.alamat)}</span>
+                            </div>
+                        </div>
+                        <div class="card-footer">
+                            <span class="badge">ID: ${p.id.substring(0,8)}...</span>
+                        </div>
+                    </div>
+                `;
+            });
+            pelangganContainer.innerHTML = cardsHtml;
+
+            // Attach event listeners ke tombol edit/hapus setelah render
+            document.querySelectorAll('.edit-btn').forEach(btn => {
+                btn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    const id = btn.getAttribute('data-id');
+                    handleEdit(id);
+                });
+            });
+            document.querySelectorAll('.delete-btn').forEach(btn => {
+                btn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    const id = btn.getAttribute('data-id');
+                    handleDelete(id);
+                });
+            });
+        }
+
+        // Helper: Escape HTML untuk keamanan
+        function escapeHtml(str) {
+            if (!str) return '';
+            return str.replace(/[&<>]/g, function(m) {
+                if (m === '&') return '&amp;';
+                if (m === '<') return '&lt;';
+                if (m === '>') return '&gt;';
+                return m;
+            }).replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, function(c) {
+                return c;
+            });
+        }
+
+        // Reset form ke mode tambah
+        function resetForm() {
+            formPelanggan.reset();
+            editingId = null;
+            submitBtn.innerHTML = '<i class="fas fa-save"></i> Simpan Pelanggan';
+            submitBtn.classList.remove('btn-update');
+            submitBtn.classList.add('btn-primary');
+            cancelEditBtn.classList.add('hidden');
+            formTitle.innerHTML = '<i class="fas fa-user-plus"></i> Tambah Pelanggan Baru';
+            // Hapus error visual jika ada
+            [namaInput, emailInput, teleponInput, alamatInput].forEach(inp => {
+                inp.classList.remove('input-error');
+            });
+        }
+
+        // Validasi form sederhana
+        function validateForm() {
+            let isValid = true;
+            if (!namaInput.value.trim()) {
+                showFieldError(namaInput, 'Nama wajib diisi');
+                isValid = false;
+            } else {
+                clearFieldError(namaInput);
+            }
+            if (!emailInput.value.trim()) {
+                showFieldError(emailInput, 'Email wajib diisi');
+                isValid = false;
+            } else if (!isValidEmail(emailInput.value.trim())) {
+                showFieldError(emailInput, 'Format email tidak valid');
+                isValid = false;
+            } else {
+                clearFieldError(emailInput);
+            }
+            if (!teleponInput.value.trim()) {
+                showFieldError(teleponInput, 'Nomor telepon wajib diisi');
+                isValid = false;
+            } else {
+                clearFieldError(teleponInput);
+            }
+            if (!alamatInput.value.trim()) {
+                showFieldError(alamatInput, 'Alamat wajib diisi');
+                isValid = false;
+            } else {
+                clearFieldError(alamatInput);
+            }
+            return isValid;
+        }
+
+        function showFieldError(input, message) {
+            input.classList.add('input-error');
+            let errorSpan = input.parentElement.querySelector('.error-msg');
+            if (!errorSpan) {
+                errorSpan = document.createElement('span');
+                errorSpan.className = 'error-msg';
+                input.parentElement.appendChild(errorSpan);
+            }
+            errorSpan.textContent = message;
+        }
+
+        function clearFieldError(input) {
+            input.classList.remove('input-error');
+            const errorSpan = input.parentElement.querySelector('.error-msg');
+            if (errorSpan) errorSpan.remove();
+        }
+
+        function isValidEmail(email) {
+            return /^[^\s@]+@([^\s@.,]+\.)+[^\s@.,]{2,}$/.test(email);
+        }
+
+        // Menampilkan notifikasi toast sederhana
+        function showToast(message, type = 'success') {
+            const toast = document.getElementById('toast');
+            toast.textContent = message;
+            toast.className = `toast show ${type}`;
+            setTimeout(() => {
+                toast.classList.remove('show');
+            }, 3000);
+        }
+
+        // Tambah data ke Firestore
+        async function addPelanggan(nama, email, telepon, alamat) {
+            try {
+                await addDoc(pelangganCol, {
+                    nama: nama.trim(),
+                    email: email.trim(),
+                    telepon: telepon.trim(),
+                    alamat: alamat.trim(),
+                    createdAt: new Date()
+                });
+                showToast('Pelanggan berhasil ditambahkan!', 'success');
+                resetForm();
+            } catch (error) {
+                console.error("Error menambah data: ", error);
+                showToast('Gagal menambahkan: ' + error.message, 'error');
+            }
+        }
+
+        // Update data di Firestore
+        async function updatePelanggan(id, nama, email, telepon, alamat) {
+            try {
+                const docRef = doc(db, "pelanggan", id);
+                await updateDoc(docRef, {
+                    nama: nama.trim(),
+                    email: email.trim(),
+                    telepon: telepon.trim(),
+                    alamat: alamat.trim(),
+                    updatedAt: new Date()
+                });
+                showToast('Data pelanggan berhasil diperbarui!', 'success');
+                resetForm();
+            } catch (error) {
+                console.error("Error update: ", error);
+                showToast('Gagal memperbarui: ' + error.message, 'error');
+            }
+        }
+
+        // Hapus data dengan konfirmasi
+        async function handleDelete(id) {
+            const pelanggan = pelangganData.find(p => p.id === id);
+            if (!pelanggan) return;
+            const confirmDelete = confirm(`Yakin ingin menghapus pelanggan "${pelanggan.nama}"?`);
+            if (!confirmDelete) return;
+
+            try {
+                await deleteDoc(doc(db, "pelanggan", id));
+                showToast('Pelanggan berhasil dihapus', 'success');
+                if (editingId === id) resetForm();
+            } catch (error) {
+                console.error("Error hapus: ", error);
+                showToast('Gagal menghapus: ' + error.message, 'error');
+            }
+        }
+
+        // Menyiapkan form untuk edit
+        function handleEdit(id) {
+            const pelanggan = pelangganData.find(p => p.id === id);
+            if (!pelanggan) return;
+
+            editingId = id;
+            namaInput.value = pelanggan.nama;
+            emailInput.value = pelanggan.email;
+            teleponInput.value = pelanggan.telepon;
+            alamatInput.value = pelanggan.alamat;
+            
+            submitBtn.innerHTML = '<i class="fas fa-pen"></i> Update Pelanggan';
+            submitBtn.classList.add('btn-update');
+            submitBtn.classList.remove('btn-primary');
+            cancelEditBtn.classList.remove('hidden');
+            formTitle.innerHTML = '<i class="fas fa-user-edit"></i> Edit Pelanggan';
+            
+            // Scroll ke form
+            document.querySelector('.form-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+
+        // Submit handler (tambah / update)
+        async function onSubmitHandler(e) {
+            e.preventDefault();
+            if (!validateForm()) return;
+
+            const nama = namaInput.value;
+            const email = emailInput.value;
+            const telepon = teleponInput.value;
+            const alamat = alamatInput.value;
+
+            if (editingId) {
+                await updatePelanggan(editingId, nama, email, telepon, alamat);
+            } else {
+                await addPelanggan(nama, email, telepon, alamat);
+            }
+        }
+
+        // ======================= REAL-TIME LISTENER (FIRESTORE) =======================
+        function startRealtimeListener() {
+            // Menampilkan loader saat pertama sinkronisasi
+            loader.classList.remove('hidden');
+            // Query terurut berdasarkan createdAt (descending) agar terbaru di atas
+            const q = query(pelangganCol, orderBy('createdAt', 'desc'));
+            
+            const unsubscribe = onSnapshot(q, (snapshot) => {
+                pelangganData = [];
+                snapshot.forEach(docSnap => {
+                    const data = docSnap.data();
+                    pelangganData.push({
+                        id: docSnap.id,
+                        nama: data.nama || 'Tanpa Nama',
+                        email: data.email || '',
+                        telepon: data.telepon || '',
+                        alamat: data.alamat || '',
+                    });
+                });
+                // Update tampilan berdasarkan search term yang sedang aktif
+                const currentSearch = searchInput.value;
+                renderPelanggan(currentSearch);
+                loader.classList.add('hidden');
+            }, (error) => {
+                console.error("Listener error: ", error);
+                loader.classList.add('hidden');
+                showToast('Gagal memuat data realtime, cek koneksi & izin Firebase', 'error');
+                pelangganContainer.innerHTML = `<div class="error-banner"><i class="fas fa-database"></i> Gagal terhubung ke Firestore. Pastikan aturan keamanan database sudah diatur.</div>`;
+                emptyState.classList.add('hidden');
+            });
+            
+            return unsubscribe;
+        }
+
+        // ======================= PENCARIAN & INIT =======================
+        function initSearch() {
+            searchInput.addEventListener('input', (e) => {
+                renderPelanggan(e.target.value);
+            });
+        }
+
+        // Inisialisasi tombol batal edit
+        function initCancelButton() {
+            cancelEditBtn.addEventListener('click', () => {
+                resetForm();
+            });
+        }
+
+        // Fungsi utama
+        (function init() {
+            initSearch();
+            initCancelButton();
+            formPelanggan.addEventListener('submit', onSubmitHandler);
+            resetForm(); // set awal
+            startRealtimeListener(); // aktifkan snapshot realtime
+        })();
+    </script>
+
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            font-family: 'Inter', sans-serif;
+        }
+
+        body {
+            background: linear-gradient(145deg, #f0f4fa 0%, #e6edf4 100%);
+            min-height: 100vh;
+            padding: 2rem 1.5rem;
+        }
+
+        /* Container utama */
+        .app-container {
+            max-width: 1400px;
+            margin: 0 auto;
+        }
+
+        /* Header styling */
+        .header {
+            text-align: center;
+            margin-bottom: 2.5rem;
+        }
+        .header h1 {
+            font-size: 2.2rem;
+            font-weight: 700;
+            background: linear-gradient(135deg, #1F2B48, #2A3E6B);
+            background-clip: text;
+            -webkit-background-clip: text;
+            color: transparent;
+            letter-spacing: -0.3px;
+        }
+        .header p {
+            color: #5a6874;
+            margin-top: 0.5rem;
+            font-weight: 500;
+        }
+        .badge-fire {
+            background: #FFEAD2;
+            display: inline-block;
+            padding: 4px 12px;
+            border-radius: 40px;
+            font-size: 0.75rem;
+            font-weight: 600;
+            color: #c96f0e;
+            margin-top: 10px;
+        }
+
+        /* Layout grid: form + daftar */
+        .dashboard-grid {
+            display: grid;
+            grid-template-columns: 1fr 2fr;
+            gap: 2rem;
+        }
+
+        /* Card form */
+        .form-card {
+            background: white;
+            border-radius: 28px;
+            padding: 1.8rem;
+            box-shadow: 0 20px 35px -12px rgba(0,0,0,0.1);
+            transition: transform 0.2s ease;
+            height: fit-content;
+            border: 1px solid rgba(255,255,255,0.5);
+            backdrop-filter: blur(2px);
+        }
+        .form-card h2 {
+            font-size: 1.5rem;
+            font-weight: 600;
+            margin-bottom: 1.5rem;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            color: #1e2f41;
+        }
+        .input-group {
+            margin-bottom: 1.3rem;
+            position: relative;
+        }
+        .input-group label {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-weight: 600;
+            font-size: 0.85rem;
+            color: #2c3e4e;
+            margin-bottom: 6px;
+        }
+        .input-group input, .input-group textarea {
+            width: 100%;
+            padding: 12px 16px;
+            border: 1.5px solid #e2e8f0;
+            border-radius: 18px;
+            font-size: 0.95rem;
+            transition: all 0.2s;
+            background-color: #fefefe;
+            outline: none;
+        }
+        .input-group input:focus, .input-group textarea:focus {
+            border-color: #3b82f6;
+            box-shadow: 0 0 0 3px rgba(59,130,246,0.2);
+        }
+        .input-group textarea {
+            resize: vertical;
+            min-height: 70px;
+        }
+        .input-error {
+            border-color: #ef4444 !important;
+            background-color: #fff5f5;
+        }
+        .error-msg {
+            font-size: 0.7rem;
+            color: #ef4444;
+            margin-top: 4px;
+            display: block;
+        }
+        .btn-group {
+            display: flex;
+            gap: 12px;
+            margin-top: 1.2rem;
+        }
+        button {
+            border: none;
+            cursor: pointer;
+            font-weight: 600;
+            border-radius: 40px;
+            padding: 12px 20px;
+            font-size: 0.9rem;
+            transition: all 0.2s;
+            display: inline-flex;
+            align-items: center;
+            gap: 10px;
+            justify-content: center;
+        }
+        .btn-primary {
+            background: linear-gradient(100deg, #2563eb, #1d4ed8);
+            color: white;
+            flex: 1;
+            box-shadow: 0 5px 12px rgba(37,99,235,0.25);
+        }
+        .btn-primary:hover {
+            background: linear-gradient(100deg, #1d4ed8, #1e40af);
+            transform: translateY(-2px);
+        }
+        .btn-update {
+            background: linear-gradient(100deg, #eab308, #ca8a04);
+            color: white;
+            flex: 1;
+            box-shadow: 0 5px 12px rgba(234,179,8,0.3);
+        }
+        .btn-outline {
+            background: #f1f5f9;
+            color: #334155;
+            border: 1px solid #cbd5e1;
+        }
+        .btn-outline:hover {
+            background: #e2e8f0;
+        }
+        .hidden {
+            display: none;
+        }
+
+        /* Card daftar & search */
+        .list-section {
+            background: transparent;
+        }
+        .search-bar {
+            background: white;
+            border-radius: 60px;
+            padding: 0.3rem 0.3rem 0.3rem 1.5rem;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 1.8rem;
+            box-shadow: 0 8px 18px rgba(0,0,0,0.05);
+            border: 1px solid #eef2f8;
+        }
+        .search-bar i {
+            color: #94a3b8;
+            font-size: 1.1rem;
+        }
+        .search-bar input {
+            border: none;
+            padding: 12px 0;
+            flex: 1;
+            margin: 0 10px;
+            font-size: 0.9rem;
+            outline: none;
+            background: transparent;
+        }
+        .search-bar button {
+            background: #2563eb;
+            padding: 8px 22px;
+            border-radius: 40px;
+            color: white;
+        }
+
+        /* Grid cards */
+        .cards-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+            gap: 1.5rem;
+        }
+        .card {
+            background: white;
+            border-radius: 28px;
+            padding: 1.2rem;
+            transition: all 0.25s ease;
+            box-shadow: 0 12px 28px -8px rgba(0,0,0,0.08);
+            border: 1px solid rgba(0,0,0,0.03);
+        }
+        .card:hover {
+            transform: translateY(-5px);
+            box-shadow: 0 20px 30px -12px rgba(0,0,0,0.15);
+        }
+        .card-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 0.8rem;
+        }
+        .avatar-icon {
+            font-size: 2.4rem;
+            color: #3b82f6;
+            background: #eef4ff;
+            border-radius: 50%;
+            width: 52px;
+            height: 52px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .card-actions {
+            display: flex;
+            gap: 8px;
+        }
+        .btn-icon {
+            background: #f8fafc;
+            border-radius: 40px;
+            width: 36px;
+            height: 36px;
+            padding: 0;
+            color: #334155;
+            font-size: 0.9rem;
+            transition: all 0.15s;
+        }
+        .btn-icon:hover {
+            background: #eef2ff;
+            color: #2563eb;
+            transform: scale(1.05);
+        }
+        .delete-btn:hover {
+            background: #fee2e2;
+            color: #dc2626;
+        }
+        .customer-name {
+            font-size: 1.25rem;
+            font-weight: 700;
+            margin: 0.6rem 0 0.8rem 0;
+            color: #0f172a;
+        }
+        .info-item {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-size: 0.85rem;
+            color: #334155;
+            margin-bottom: 10px;
+            word-break: break-word;
+        }
+        .info-item i {
+            width: 20px;
+            color: #5b6e8c;
+        }
+        .badge {
+            background: #f1f5f9;
+            padding: 4px 10px;
+            border-radius: 20px;
+            font-size: 0.7rem;
+            font-weight: 500;
+            color: #475569;
+        }
+        .card-footer {
+            margin-top: 12px;
+            text-align: right;
+        }
+        .loader-container {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 3rem;
+        }
+        .spinner {
+            width: 40px;
+            height: 40px;
+            border: 4px solid #e2e8f0;
+            border-top: 4px solid #2563eb;
+            border-radius: 50%;
+            animation: spin 0.8s linear infinite;
+        }
+        @keyframes spin { to { transform: rotate(360deg); } }
+        .empty-state {
+            text-align: center;
+            padding: 3rem;
+            background: white;
+            border-radius: 38px;
+            color: #64748b;
+        }
+        .toast {
+            visibility: hidden;
+            min-width: 260px;
+            background-color: #1e293b;
+            color: #fff;
+            text-align: center;
+            border-radius: 50px;
+            padding: 12px 20px;
+            position: fixed;
+            bottom: 30px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 1000;
+            font-size: 0.85rem;
+            font-weight: 500;
+            box-shadow: 0 10px 20px rgba(0,0,0,0.2);
+            transition: visibility 0.2s, opacity 0.2s;
+            opacity: 0;
+        }
+        .toast.show {
+            visibility: visible;
+            opacity: 1;
+        }
+        .toast.success {
+            background: #059669;
+        }
+        .toast.error {
+            background: #dc2626;
+        }
+        .error-banner {
+            background: #ffebe9;
+            padding: 2rem;
+            border-radius: 2rem;
+            text-align: center;
+            color: #b91c1c;
+        }
+
+        @media (max-width: 850px) {
+            .dashboard-grid {
+                grid-template-columns: 1fr;
+                gap: 1.5rem;
+            }
+            body {
+                padding: 1rem;
+            }
+        }
+    </style>
+</head>
+<body>
+<div class="app-container">
+    <div class="header">
+        <h1><i class="fas fa-users"></i> Manajemen Pelanggan Pro</h1>
+        <p>Kelola data pelanggan secara real-time dengan Firebase Firestore</p>
+        <div class="badge-fire"><i class="fas fa-database"></i> Terhubung ke Firebase (pelanggan-d7ff9)</div>
+    </div>
+
+    <div class="dashboard-grid">
+        <!-- FORM KIRI -->
+        <div class="form-card">
+            <h2 id="formTitle"><i class="fas fa-user-plus"></i> Tambah Pelanggan Baru</h2>
+            <form id="formPelanggan">
+                <div class="input-group">
+                    <label><i class="fas fa-user"></i> Nama Lengkap</label>
+                    <input type="text" id="nama" placeholder="Contoh: Ahmad Fauzi" autocomplete="off">
+                </div>
+                <div class="input-group">
+                    <label><i class="fas fa-envelope"></i> Email</label>
+                    <input type="email" id="email" placeholder="email@perusahaan.com">
+                </div>
+                <div class="input-group">
+                    <label><i class="fas fa-phone"></i> Nomor Telepon</label>
+                    <input type="tel" id="telepon" placeholder="0812-3456-7890">
+                </div>
+                <div class="input-group">
+                    <label><i class="fas fa-map-pin"></i> Alamat</label>
+                    <textarea id="alamat" rows="2" placeholder="Jl. Merdeka No. 123, Jakarta"></textarea>
+                </div>
+                <div class="btn-group">
+                    <button type="submit" id="submitBtn" class="btn-primary"><i class="fas fa-save"></i> Simpan Pelanggan</button>
+                    <button type="button" id="cancelEditBtn" class="btn-outline hidden"><i class="fas fa-times"></i> Batal</button>
+                </div>
+            </form>
+        </div>
+
+        <!-- DAFTAR PELANGGAN KANAN -->
+        <div class="list-section">
+            <div class="search-bar">
+                <i class="fas fa-search"></i>
+                <input type="text" id="searchInput" placeholder="Cari nama, email, atau telepon..." autocomplete="off">
+                <i class="fas fa-filter"></i>
+            </div>
+            <div id="loader" class="loader-container hidden">
+                <div class="spinner"></div>
+            </div>
+            <div id="pelangganContainer" class="cards-grid"></div>
+            <div id="emptyState" class="empty-state hidden">
+                <i class="fas fa-inbox" style="font-size: 3rem; color: #cbd5e1;"></i>
+                <p style="margin-top: 1rem;">Belum ada data pelanggan.<br>Silakan tambah pelanggan baru melalui form di samping.</p>
+            </div>
+        </div>
+    </div>
+</div>
+<div id="toast" class="toast"></div>
+</body>
+</html>
